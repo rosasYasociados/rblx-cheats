@@ -1,13 +1,23 @@
---[[ Kick Catcher v3.0 - Kick Interceptor + Trace Logger
+--[[ Kick Catcher v3.1 - Kick Interceptor + Trace Logger
      Standalone | Delta Executor | Mobile/Tablet/Desktop
      Interfaz consistente con Local Chat
 
      Features:
      - Interceptar kicks client-side (toggle independiente)
      - Trace remotes sospechosos con resumen agrupado (toggle independiente)
-     - Rejoin al JobId guardado con TTL de 1 hora
-     - Export de log al portapapeles
+     - Rejoin al JobId guardado con TTL de 1 hora + deep link fallback
+     - Export de log al portapapeles (ordenado)
      - Migración automática desde AntiBan_v2_config.json
+
+     Changelog v3.1:
+     - Fix: realKick usa solo fallback (no invoca originalNamecall directo)
+     - Fix: InvokeServer captura RemoteFunction también
+     - Fix: Export ordenado por LayoutOrder
+     - Fix: cleanupOwnTraces sin prefijo KickCat (evita destruir objetos ajenos)
+     - Fix: migración limpia savedJobId explícitamente
+     - Fix: eliminados prints vacíos de cleanup
+     - Fix: typeof redundante removido del hook
+     - Add: rejoin v2 con deep link fallback
 ]]
 
 local Players          = game:GetService("Players")
@@ -20,11 +30,11 @@ local CoreGui          = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 
-local CONFIG_FILE = "KickCatcher_config.json"
-local OLD_CONFIG  = "AntiBan_v2_config.json"
-local TTL_SECONDS = 3600
-local MAX_LOGS    = 200
-local MAX_REMOTES = 50
+local CONFIG_FILE  = "KickCatcher_config.json"
+local OLD_CONFIG   = "AntiBan_v2_config.json"
+local TTL_SECONDS  = 3600
+local MAX_LOGS     = 200
+local MAX_REMOTES  = 50
 local WIN_W, WIN_H = 340, 580
 
 local State = {
@@ -48,17 +58,24 @@ local State = {
 
 local function log(...) print("[KickCatcher]", ...) end
 
--- ============ MIGRACIÓN ============
+-- ============ MIGRACIÓN (fix: limpia savedJobId) ============
 local function migrateOldConfig()
     pcall(function()
-        if type(isfile) == "function" and type(readfile) == "function"
-        and type(writefile) == "function"
-        and isfile(OLD_CONFIG) and not isfile(CONFIG_FILE) then
-            local content = readfile(OLD_CONFIG)
-            if content and #content > 0 then
-                writefile(CONFIG_FILE, content)
-                print("[KickCatcher] Migrated config from " .. OLD_CONFIG)
-            end
+        if type(isfile) ~= "function" or type(readfile) ~= "function"
+        or type(writefile) ~= "function" then return end
+        if not isfile(OLD_CONFIG) or isfile(CONFIG_FILE) then return end
+
+        local content = readfile(OLD_CONFIG)
+        if not content or #content == 0 then return end
+
+        local ok, d = pcall(function() return HttpService:JSONDecode(content) end)
+        if ok and type(d) == "table" then
+            -- Migrar preferencias y logs, pero NO el JobId (puede ser viejo)
+            d.savedJobId     = nil
+            d.savedJobIdTime = nil
+            d.savedPlaceId   = nil
+            writefile(CONFIG_FILE, HttpService:JSONEncode(d))
+            print("[KickCatcher] Migrated from " .. OLD_CONFIG .. " (savedJobId cleared)")
         end
     end)
 end
@@ -69,13 +86,13 @@ local function saveState()
     pcall(function()
         if type(writefile) == "function" then
             writefile(CONFIG_FILE, HttpService:JSONEncode({
-                interceptKicks = State.interceptKicks,
-                traceRemotes   = State.traceRemotes,
-                savedJobId     = State.savedJobId,
-                savedJobIdTime = State.savedJobIdTime,
-                savedPlaceId   = State.savedPlaceId,
-                lastKickReason = State.lastKickReason,
-                logs           = State.logs,
+                interceptKicks     = State.interceptKicks,
+                traceRemotes       = State.traceRemotes,
+                savedJobId         = State.savedJobId,
+                savedJobIdTime     = State.savedJobIdTime,
+                savedPlaceId       = State.savedPlaceId,
+                lastKickReason     = State.lastKickReason,
+                logs               = State.logs,
                 rejoinDismissedFor = State.rejoinDismissedFor,
             }))
         end
@@ -108,14 +125,14 @@ and State.savedJobId ~= game.JobId then
     local age = os.time() - (State.savedJobIdTime or 0)
     if age > TTL_SECONDS then
         log("[TTL] savedJobId expiró (edad:", age, "s)")
-        State.savedJobId = nil
+        State.savedJobId     = nil
         State.savedJobIdTime = nil
-        State.savedPlaceId = nil
+        State.savedPlaceId   = nil
         saveState()
     end
 end
 
--- Detectar cambio de servidor con TTL aplicado
+-- Detectar cambio de servidor
 if State.savedJobId and State.savedJobId ~= ""
 and State.savedJobId ~= game.JobId
 and State.rejoinDismissedFor ~= State.savedJobId then
@@ -185,7 +202,7 @@ make("TextLabel", {
     Size = UDim2.new(1, -120, 1, 0),
     Position = UDim2.new(0, 10, 0, 0),
     BackgroundTransparency = 1,
-    Text = "Kick Catcher v3.0",
+    Text = "Kick Catcher v3.1",
     TextColor3 = Color3.fromRGB(235, 235, 245),
     Font = Enum.Font.GothamBold, TextSize = 13,
     TextXAlignment = Enum.TextXAlignment.Left,
@@ -221,7 +238,7 @@ local closeBtn = make("TextButton", {
 }, topBar)
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, closeBtn)
 
--- Hook indicator (y=38, h=20)
+-- Hook indicator
 local indicatorFrame = make("Frame", {
     Size = UDim2.new(1, -16, 0, 20),
     Position = UDim2.new(0, 8, 0, 38),
@@ -246,7 +263,7 @@ local indicatorLabel = make("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, indicatorFrame)
 
--- Toggle 1: Interceptar kicks (y=64, h=46)
+-- Toggle 1: Interceptar kicks
 local toggle1Frame = make("Frame", {
     Size = UDim2.new(1, -16, 0, 46),
     Position = UDim2.new(0, 8, 0, 64),
@@ -277,7 +294,7 @@ local toggle1Btn = make("TextButton", {
 }, toggle1Frame)
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, toggle1Btn)
 
--- Toggle 2: Trace remotes (y=116, h=46)
+-- Toggle 2: Trace remotes
 local toggle2Frame = make("Frame", {
     Size = UDim2.new(1, -16, 0, 46),
     Position = UDim2.new(0, 8, 0, 116),
@@ -308,7 +325,7 @@ local toggle2Btn = make("TextButton", {
 }, toggle2Frame)
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, toggle2Btn)
 
--- Rejoin button (y=168)
+-- Rejoin button
 local rejoinBtn = make("TextButton", {
     Size = UDim2.new(1, -16, 0, 32),
     Position = UDim2.new(0, 8, 0, 168),
@@ -321,7 +338,7 @@ local rejoinBtn = make("TextButton", {
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, rejoinBtn)
 make("UIStroke", { Color = Color3.fromRGB(70, 70, 90), Thickness = 1 }, rejoinBtn)
 
--- Test rejoin button (y=206)
+-- Test rejoin button
 local testBtn = make("TextButton", {
     Size = UDim2.new(1, -16, 0, 32),
     Position = UDim2.new(0, 8, 0, 206),
@@ -347,7 +364,7 @@ local function updateRejoinBtn()
 end
 updateRejoinBtn()
 
--- Log title + Export + Clear (y=244)
+-- Log title + Export + Clear
 local logTitle = make("TextLabel", {
     Size = UDim2.new(0, 100, 0, 22),
     Position = UDim2.new(0, 12, 0, 244),
@@ -410,7 +427,7 @@ local overlay = make("TextButton", {
 }, screen)
 
 local card = make("Frame", {
-    Size = UDim2.new(0, 360, 0, 300),
+    Size = UDim2.new(0, 360, 0, 320),
     Position = UDim2.new(0.5, 0, 0.5, 0),
     AnchorPoint = Vector2.new(0.5, 0.5),
     BackgroundColor3 = Color3.fromRGB(22, 22, 28),
@@ -436,7 +453,7 @@ local cardTitle = make("TextLabel", {
 }, card)
 
 local cardSubtitle = make("TextLabel", {
-    Size = UDim2.new(1, -24, 0, 56),
+    Size = UDim2.new(1, -24, 0, 60),
     Position = UDim2.new(0, 12, 0, 54),
     BackgroundTransparency = 1,
     Text = "El juego intentó expulsarte.\nTu cliente rechazó la llamada.",
@@ -449,8 +466,8 @@ local cardSubtitle = make("TextLabel", {
 }, card)
 
 local ghostReason = make("TextLabel", {
-    Size = UDim2.new(1, -24, 0, 40),
-    Position = UDim2.new(0, 12, 0, 118),
+    Size = UDim2.new(1, -24, 0, 44),
+    Position = UDim2.new(0, 12, 0, 122),
     BackgroundTransparency = 1,
     Text = "Razón: ?",
     TextColor3 = Color3.fromRGB(160, 160, 180),
@@ -463,7 +480,7 @@ local ghostReason = make("TextLabel", {
 
 local cardQuestion = make("TextLabel", {
     Size = UDim2.new(1, -24, 0, 24),
-    Position = UDim2.new(0, 12, 0, 166),
+    Position = UDim2.new(0, 12, 0, 174),
     BackgroundTransparency = 1,
     Text = "¿Quieres reconectar al servidor anterior?",
     TextColor3 = Color3.fromRGB(220, 220, 235),
@@ -475,7 +492,7 @@ local cardQuestion = make("TextLabel", {
 local RW = 140
 local ghostYes = make("TextButton", {
     Size = UDim2.new(0, RW, 0, 40),
-    Position = UDim2.new(0.5, -RW - 8, 0, 210),
+    Position = UDim2.new(0.5, -RW - 8, 0, 222),
     BackgroundColor3 = Color3.fromRGB(46, 120, 90),
     Text = "Sí, volver",
     TextColor3 = Color3.fromRGB(240, 255, 245),
@@ -487,7 +504,7 @@ make("UICorner", { CornerRadius = UDim.new(0, 8) }, ghostYes)
 
 local ghostNo = make("TextButton", {
     Size = UDim2.new(0, RW, 0, 40),
-    Position = UDim2.new(0.5, 8, 0, 210),
+    Position = UDim2.new(0.5, 8, 0, 222),
     BackgroundColor3 = Color3.fromRGB(60, 30, 35),
     Text = "No, continuar",
     TextColor3 = Color3.fromRGB(240, 180, 180),
@@ -580,13 +597,13 @@ local function summarizeRemotes()
     end
 end
 
--- ============ CLEANUP ============
+-- ============ CLEANUP (fix: sin prefijo KickCat, sin prints) ============
 local function cleanupOwnTraces()
     local env = (typeof(getgenv) == "function" and getgenv()) or _G
     local destroyed = 0
     for _, obj in ipairs(workspace:GetDescendants()) do
         local n = obj.Name
-        if n:sub(1, 3) == "ND_" or n:sub(1, 9) == "AntiBan_" or n:sub(1, 7) == "KickCat" then
+        if n:sub(1, 3) == "ND_" or n:sub(1, 9) == "AntiBan_" then
             pcall(function() obj:Destroy() end)
             destroyed = destroyed + 1
         end
@@ -606,7 +623,6 @@ local function cleanupOwnTraces()
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
     end
-    for _ = 1, 15 do print("") end
     log("Traces cleaned:", destroyed)
     return destroyed
 end
@@ -655,15 +671,9 @@ local function dismissGhostKick()
     log("Ghost kick dismissed")
 end
 
--- ============ REAL KICK ============
+-- ============ REAL KICK (fix: solo fallback) ============
 local function realKick(message)
     log("Real kick ejecutado:", (message or ""):sub(1, 50))
-    if State.originalNamecall then
-        local ok = pcall(function()
-            State.originalNamecall(LocalPlayer, "Kick", message)
-        end)
-        if ok then return true end
-    end
     local prev = State.interceptKicks
     State.interceptKicks = false
     pcall(function() LocalPlayer:Kick(message) end)
@@ -671,24 +681,23 @@ local function realKick(message)
     return true
 end
 
--- ============ TELEPORT ============
-local function teleportViaAsync(placeId, jobId)
-    local ok = pcall(function()
-        local opts = Instance.new("TeleportOptions")
-        opts.ServerInstanceId = jobId
-        TeleportService:TeleportAsync(placeId, {LocalPlayer}, opts)
-    end)
-    if ok then log("[Rejoin] TeleportAsync enviado"); return true end
-    log("[Rejoin] TeleportAsync falló")
-    return false
+-- ============ TELEPORT + DEEP LINK (v2) ============
+local function buildDeepLink(placeId, jobId)
+    return string.format(
+        "https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s",
+        placeId, jobId
+    )
 end
 
-local function teleportViaLegacy(placeId, jobId)
-    local ok = pcall(function()
+local function tryTeleport(placeId, jobId)
+    local ok, err = pcall(function()
         TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
     end)
-    if ok then log("[Rejoin] TeleportToPlaceInstance enviado"); return true end
-    log("[Rejoin] TeleportToPlaceInstance falló")
+    if ok then
+        log("[Rejoin] TeleportToPlaceInstance enviado")
+        return true
+    end
+    log("[Rejoin] TeleportToPlaceInstance falló:", tostring(err))
     return false
 end
 
@@ -697,23 +706,39 @@ local function safeTeleport(placeId, jobId)
         logEvent("JobId vacío", "rejoin", Color3.fromRGB(245, 120, 120))
         return false
     end
+
     if #jobId < 20 then
-        logEvent("JobId inválido (servidor cerrado?): " .. jobId,
-            "rejoin", Color3.fromRGB(245, 120, 120))
+        logEvent("JobId inválido: " .. jobId, "rejoin", Color3.fromRGB(245, 120, 120))
         return false
     end
-    local s = teleportViaAsync(placeId, jobId)
-    if not s then
-        task.wait(0.5)
-        s = teleportViaLegacy(placeId, jobId)
-    end
-    if s then
+
+    local success = tryTeleport(placeId, jobId)
+
+    if success then
         logEvent("Teleport iniciado a " .. jobId:sub(1, 8) .. "...",
             "rejoin", Color3.fromRGB(110, 190, 245))
-    else
-        logEvent("Todos los métodos fallaron", "rejoin", Color3.fromRGB(245, 120, 120))
+        return true
     end
-    return s
+
+    -- Fallback: deep link al portapapeles + overlay informativo
+    local link = buildDeepLink(placeId, jobId)
+
+    if type(setclipboard) == "function" then
+        pcall(setclipboard, link)
+        logEvent("Teleport falló. Deep link copiado.",
+            "rejoin", Color3.fromRGB(245, 190, 110))
+        cardSubtitle.Text = "Teleport directo falló (limitación de Roblox).\n"
+            .. "Deep link copiado al portapapeles. Pégalo en tu navegador."
+        cardQuestion.Text = "O copia el JobId manualmente:"
+        ghostReason.Text = "JobId: " .. jobId
+    else
+        logEvent("Teleport falló. Sin setclipboard.",
+            "rejoin", Color3.fromRGB(245, 120, 120))
+        ghostReason.Text = "JobId: " .. jobId
+        cardSubtitle.Text = "Teleport falló.\nCopia el JobId y únete manualmente."
+    end
+
+    return false
 end
 
 local function doRejoin()
@@ -722,12 +747,14 @@ local function doRejoin()
         dismissGhostKick()
         return
     end
+
     if State.savedJobId == game.JobId then
-        logEvent("Ya estás en el servidor (kick bloqueado localmente)",
+        logEvent("Ya estás en el servidor guardado",
             "rejoin", Color3.fromRGB(120, 230, 150))
         dismissGhostKick()
         return
     end
+
     safeTeleport(State.savedPlaceId or game.PlaceId, State.savedJobId)
 end
 
@@ -763,7 +790,7 @@ local function updateHookStatus()
     end
 end
 
--- ============ INSTALL HOOKS ============
+-- ============ INSTALL HOOKS (fix: InvokeServer + typeof) ============
 local function installHooks()
     if type(getrawmetatable) ~= "function" then
         log("getrawmetatable no disponible")
@@ -786,9 +813,9 @@ local function installHooks()
                 local reason = type(args[1]) == "string" and args[1] or "Razón desconocida"
                 log("Kick interceptado:", reason)
 
-                State.savedJobId = game.JobId
+                State.savedJobId     = game.JobId
                 State.savedJobIdTime = os.time()
-                State.savedPlaceId = game.PlaceId
+                State.savedPlaceId   = game.PlaceId
                 State.lastKickReason = reason
                 State.rejoinDismissedFor = nil
                 saveState()
@@ -805,8 +832,8 @@ local function installHooks()
             end
 
             if (method == "FireServer" or method == "InvokeServer")
-            and State.traceRemotes and typeof(self) == "Instance"
-            and self:IsA("RemoteEvent") then
+            and State.traceRemotes
+            and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
                 local args = {...}
                 recordRemote(self, args)
                 local sus, kw = isSuspicious(self.Name, self.Parent and self.Parent.Name)
@@ -854,10 +881,18 @@ toggle2Btn.MouseButton1Click:Connect(function()
     saveState()
 end)
 
+-- fix: export ordenado por LayoutOrder
 exportBtn.MouseButton1Click:Connect(function()
-    local lines = {}
+    local labels = {}
     for _, c in ipairs(logScroll:GetChildren()) do
-        if c:IsA("TextLabel") then table.insert(lines, c.Text) end
+        if c:IsA("TextLabel") then table.insert(labels, c) end
+    end
+    table.sort(labels, function(a, b)
+        return (a.LayoutOrder or 0) < (b.LayoutOrder or 0)
+    end)
+    local lines = {}
+    for _, label in ipairs(labels) do
+        table.insert(lines, label.Text)
     end
     local txt = table.concat(lines, "\n")
     if type(setclipboard) == "function" then
@@ -891,9 +926,9 @@ testBtn.MouseButton1Click:Connect(function()
         logEvent("Test rechazado: overlay abierto", "test", Color3.fromRGB(245, 120, 120))
         return
     end
-    State.savedJobId = game.JobId
+    State.savedJobId     = game.JobId
     State.savedJobIdTime = os.time()
-    State.savedPlaceId = game.PlaceId
+    State.savedPlaceId   = game.PlaceId
     State.lastKickReason = "Probar rejoin (manual)"
     State.rejoinDismissedFor = nil
     saveState()
@@ -1032,7 +1067,7 @@ end)
 -- ============ STARTUP ============
 local hookOk = installHooks()
 updateHookStatus()
-logEvent("Kick Catcher v3.0 iniciado. Hook: " .. (hookOk and "OK" or "FALLIDO"),
+logEvent("Kick Catcher v3.1 iniciado. Hook: " .. (hookOk and "OK" or "FALLIDO"),
     "system", hookOk and Color3.fromRGB(120, 230, 150) or Color3.fromRGB(245, 120, 120))
 log("Ready. Hook:", hookOk)
 
@@ -1047,5 +1082,3 @@ if State.pendingRejoinOffer then
         logEvent("Cambio de servidor. Ofreciendo rejoin.", "system", Color3.fromRGB(110, 190, 245))
     end)
 end
-
--- Regla de oro: Como debe de ser
