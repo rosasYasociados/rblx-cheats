@@ -12,8 +12,8 @@
 ]]
 
 local CONFIG = {
-    jsdelivrBase = "https://cdn.jsdelivr.net/gh/USUARIO/REPO@main/",
-    rawBase      = "https://raw.githubusercontent.com/USUARIO/REPO/main/",
+    jsdelivrBase = "https://cdn.jsdelivr.net/gh/rosasYasociados/rblx-cheats@main/",
+    rawBase      = "https://raw.githubusercontent.com/rosasYasociados/rblx-cheats/main/",
 }
 
 local MODULES = {
