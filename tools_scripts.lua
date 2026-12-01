@@ -1,8 +1,8 @@
---[[ Tools Scripts v1.0 - Delta Executor
-     Interfaz basada en diseño de usuario
-     - Sidebar con pestañas Tools / Logs
-     - TextInput para el nombre del usuario
-     - Give All Tools / Quit All Tools
+--[[ Tools Scripts v1.1 - Delta Executor
+     Interfaz basada en diseño de usuario (Sidebar Tools/Logs)
+     - TextInput con soporte para "me", "all" o nombre específico
+     - Fix de clonación (Archivable)
+     - Give / Quit All Tools con deduplicación y StarterGear
 ]]
 
 local Players          = game:GetService("Players")
@@ -91,7 +91,7 @@ local closeBtn = make("TextButton", {
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, closeBtn)
 
 -- =========================================================
--- SIDEBAR (Izquierda)
+-- SIDEBAR
 -- =========================================================
 local sidebar = make("Frame", {
     Size = UDim2.new(0, 100, 1, -32),
@@ -100,7 +100,6 @@ local sidebar = make("Frame", {
     BorderSizePixel = 0,
 }, main)
 
--- Separador
 make("Frame", {
     Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0),
     BackgroundColor3 = Color3.fromRGB(50, 50, 65), BorderSizePixel = 0,
@@ -133,7 +132,7 @@ local logsTabBtn = make("TextButton", {
 make("UICorner", { CornerRadius = UDim.new(0, 6) }, logsTabBtn)
 
 -- =========================================================
--- ÁREA DE CONTENIDO (Derecha)
+-- ÁREA DE CONTENIDO
 -- =========================================================
 local contentArea = make("Frame", {
     Size = UDim2.new(1, -100, 1, -32),
@@ -148,7 +147,7 @@ local toolsPage = make("Frame", {
 
 make("TextLabel", {
     Size = UDim2.new(1, -20, 0, 20), Position = UDim2.new(0, 10, 0, 15),
-    BackgroundTransparency = 1, Text = "Nombre del usuario:",
+    BackgroundTransparency = 1, Text = "Usuario (nombre, 'me' o 'all'):",
     TextColor3 = Color3.fromRGB(200, 200, 215),
     Font = Enum.Font.Gotham, TextSize = 12,
     TextXAlignment = Enum.TextXAlignment.Left,
@@ -157,7 +156,7 @@ make("TextLabel", {
 local userInput = make("TextBox", {
     Size = UDim2.new(1, -20, 0, 32), Position = UDim2.new(0, 10, 0, 38),
     BackgroundColor3 = Color3.fromRGB(18, 18, 24),
-    Text = "", PlaceholderText = "Ej: chavixq",
+    Text = "", PlaceholderText = "Ej: chavixq, me, all",
     PlaceholderColor3 = Color3.fromRGB(100, 100, 120),
     TextColor3 = Color3.fromRGB(240, 240, 245),
     Font = Enum.Font.GothamSemibold, TextSize = 13,
@@ -213,7 +212,7 @@ logsTabBtn.MouseButton1Click:Connect(function()
     logsTabBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
     toolsTabBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
 end)
-toolsTabBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50) -- default
+toolsTabBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
 
 -- =========================================================
 -- LÓGICA Y LOGS
@@ -237,68 +236,138 @@ local function log(msg, color)
     end)
 end
 
-local function getTargetUser()
-    local name = userInput.Text
-    if name == "" then return nil, "El nombre está vacío" end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr.Name:lower() == name:lower() then return plr, nil end
+-- Retorna tabla de jugadores o nil + error
+local function getTargetUsers()
+    local input = userInput.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if input == "" then return nil, "El nombre está vacío" end
+    
+    if input == "me" then
+        return {LocalPlayer}, nil
+    elseif input == "all" then
+        return Players:GetPlayers(), nil
+    else
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Name:lower() == input or plr.DisplayName:lower() == input then
+                return {plr}, nil
+            end
+        end
+        return nil, "Usuario incorrecto"
     end
-    return nil, "Usuario incorrecto"
 end
 
+-- Busca todas las tools en el juego (sin duplicados y sin las de jugadores)
 local function getAllToolsInGame()
     local tools = {}
-    -- Buscar en ReplicatedStorage y Workspace (ignorando inventarios)
-    for _, obj in ipairs(game:GetDescendants()) do
-        if obj:IsA("Tool") then
-            local inPlayer = false
-            local parent = obj.Parent
-            while parent and parent ~= game do
-                if parent:IsA("Player") or parent:IsA("Backpack") or (parent:IsA("Model") and Players:GetPlayerFromCharacter(parent)) then
-                    inPlayer = true
-                    break
-                end
-                parent = parent.Parent
-            end
-            if not inPlayer then
-                table.insert(tools, obj)
-            end
-        end
-    end
-    -- Remover duplicados por nombre
-    local uniqueTools = {}
     local seen = {}
-    for _, t in ipairs(tools) do
-        if not seen[t.Name] then
-            seen[t.Name] = true
-            table.insert(uniqueTools, t)
+    
+    local function scan(container)
+        if not container then return end
+        for _, obj in ipairs(container:GetChildren()) do
+            if obj:IsA("Tool") and not seen[obj.Name] then
+                -- Verificar que no sea de un jugador
+                local parent = obj.Parent
+                local inPlayer = false
+                while parent and parent ~= game do
+                    if parent:IsA("Player") or parent:IsA("Backpack") or (parent:IsA("Model") and Players:GetPlayerFromCharacter(parent)) then
+                        inPlayer = true; break
+                    end
+                    parent = parent.Parent
+                end
+                
+                if not inPlayer then
+                    seen[obj.Name] = true
+                    table.insert(tools, obj)
+                end
+            end
         end
     end
-    return uniqueTools
+    
+    scan(workspace)
+    scan(game:GetService("ReplicatedStorage"))
+    scan(game:GetService("StarterPack"))
+    for _, plr in ipairs(Players:GetPlayers()) do
+        scan(plr:FindFirstChild("StarterGear"))
+    end
+    
+    return tools
 end
 
+-- Limpia Backpack, Character y StarterGear
 local function clearUserTools(plr)
     local count = 0
-    local backpack = plr:FindFirstChild("Backpack")
-    if backpack then
-        for _, item in ipairs(backpack:GetChildren()) do
+    local function destroyTools(container)
+        if not container then return end
+        for _, item in ipairs(container:GetChildren()) do
             if item:IsA("Tool") then item:Destroy(); count = count + 1 end
         end
     end
-    if plr.Character then
-        for _, item in ipairs(plr.Character:GetChildren()) do
-            if item:IsA("Tool") then item:Destroy(); count = count + 1 end
-        end
-    end
+    
+    destroyTools(plr:FindFirstChild("Backpack"))
+    destroyTools(plr.Character)
+    destroyTools(plr:FindFirstChild("StarterGear"))
     return count
+end
+
+-- Lógica principal de Give
+local function giveToolsToPlayer(plr, availableTools)
+    local backpack = plr:FindFirstChild("Backpack")
+    local character = plr.Character
+    local starterGear = plr:FindFirstChild("StarterGear")
+    
+    if not backpack then
+        return false, "El usuario no tiene Backpack (posiblemente está cargando)"
+    end
+    
+    -- Verificar si ya tiene todas
+    local hasAll = true
+    for _, t in ipairs(availableTools) do
+        local inBackpack = backpack:FindFirstChild(t.Name)
+        local inChar = character and character:FindFirstChild(t.Name)
+        local inGear = starterGear and starterGear:FindFirstChild(t.Name)
+        
+        if not inBackpack and not inChar and not inGear then
+            hasAll = false; break
+        end
+    end
+    
+    if hasAll then
+        clearUserTools(plr)
+        for _, t in ipairs(availableTools) do
+            local oldArch = t.Archivable
+            t.Archivable = true
+            local clone = t:Clone()
+            t.Archivable = oldArch
+            if clone then clone.Parent = backpack end
+        end
+        return true, "El usuario tenia las tools, entonces se le volvieron a dar y le quitamos las antiguas"
+    else
+        local added = 0
+        for _, t in ipairs(availableTools) do
+            local inBackpack = backpack:FindFirstChild(t.Name)
+            local inChar = character and character:FindFirstChild(t.Name)
+            local inGear = starterGear and starterGear:FindFirstChild(t.Name)
+            
+            if not inBackpack and not inChar and not inGear then
+                local oldArch = t.Archivable
+                t.Archivable = true
+                local clone = t:Clone()
+                t.Archivable = oldArch
+                if clone then
+                    clone.Parent = backpack
+                    added = added + 1
+                end
+            end
+        end
+        return true, plr.Name .. " Ahora tiene todos los tools (se añadieron " .. added .. ")"
+    end
 end
 
 -- =========================================================
 -- EVENTOS DE BOTONES
 -- =========================================================
 giveBtn.MouseButton1Click:Connect(function()
-    local target, err = getTargetUser()
-    if not target then
+    local targets, err = getTargetUsers()
+    if not targets then
         log("Error: " .. err, Color3.fromRGB(245, 120, 120))
         return
     end
@@ -309,60 +378,40 @@ giveBtn.MouseButton1Click:Connect(function()
         return
     end
 
-    local success, actionErr = pcall(function()
-        local backpack = target:FindFirstChild("Backpack") or target:WaitForChild("Backpack", 2)
-        if not backpack then error("El usuario no tiene Backpack") end
-
-        -- Verificar si ya tiene todas
-        local hasAll = true
-        for _, t in ipairs(availableTools) do
-            if not backpack:FindFirstChild(t.Name) and not (target.Character and target.Character:FindFirstChild(t.Name)) then
-                hasAll = false
-                break
-            end
-        end
-
-        if hasAll then
-            -- Borrar las viejas y dar nuevas
-            clearUserTools(target)
-            for _, t in ipairs(availableTools) do
-                t:Clone().Parent = backpack
-            end
-            log("El usuario tenia las tools, entonces se le volvieron a dar y le quitamos las antiguas", Color3.fromRGB(245, 190, 110))
+    for _, target in ipairs(targets) do
+        local success, actionErr = pcall(function()
+            return giveToolsToPlayer(target, availableTools)
+        end)
+        
+        if success then
+            log(actionErr, Color3.fromRGB(120, 230, 150))
         else
-            -- Dar solo las que faltan
-            for _, t in ipairs(availableTools) do
-                if not backpack:FindFirstChild(t.Name) and not (target.Character and target.Character:FindFirstChild(t.Name)) then
-                    t:Clone().Parent = backpack
-                end
-            end
-            log(target.Name .. " Ahora tiene todos los tools", Color3.fromRGB(120, 230, 150))
+            log("Error: No se puede hacer esta acción, Razon: " .. tostring(actionErr) .. " (Usuario: " .. target.Name .. ")", Color3.fromRGB(245, 120, 120))
         end
-    end)
-
-    if not success then
-        log("Error: No se puede hacer esta acción, Razon: " .. tostring(actionErr), Color3.fromRGB(245, 120, 120))
     end
 end)
 
 quitBtn.MouseButton1Click:Connect(function()
-    local target, err = getTargetUser()
-    if not target then
+    local targets, err = getTargetUsers()
+    if not targets then
         log("Error: " .. err, Color3.fromRGB(245, 120, 120))
         return
     end
 
-    local success, actionErr = pcall(function()
-        local count = clearUserTools(target)
-        if count > 0 then
-            log("Se le quitaron " .. count .. " tools a " .. target.Name, Color3.fromRGB(120, 230, 150))
+    for _, target in ipairs(targets) do
+        local success, result = pcall(function()
+            return clearUserTools(target)
+        end)
+        
+        if success then
+            if result > 0 then
+                log("Se le quitaron " .. result .. " tools a " .. target.Name, Color3.fromRGB(120, 230, 150))
+            else
+                log("El usuario " .. target.Name .. " no tenia tools para quitar", Color3.fromRGB(245, 190, 110))
+            end
         else
-            log("El usuario no tenia tools para quitar", Color3.fromRGB(245, 190, 110))
+            log("Error: No se puede hacer esta acción, Razon: " .. tostring(result) .. " (Usuario: " .. target.Name .. ")", Color3.fromRGB(245, 120, 120))
         end
-    end)
-
-    if not success then
-        log("Error: No se puede hacer esta acción, Razon: " .. tostring(actionErr), Color3.fromRGB(245, 120, 120))
     end
 end)
 
@@ -425,4 +474,4 @@ TweenService:Create(main, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingD
     Size = UDim2.new(0, WIN_W, 0, WIN_H),
 }):Play()
 
-log("Tools Scripts cargado.", Color3.fromRGB(120, 230, 150))
+log("Tools Scripts v1.1 cargado.", Color3.fromRGB(120, 230, 150))
